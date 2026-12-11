@@ -267,7 +267,7 @@
       <input type="number" id="pb_payment" placeholder="Withdrawal (₹)" style="width:120px;">
       <button onclick="addPassbookEntry()">+ Add Entry</button>
       <button class="secondary" onclick="window.print()">🖨 Print</button>
-      <button class="secondary" onclick="chqSync(true)" title="Re-check the Cheque Issue Register (FY 2024-25 &amp; 2025-26) against all Pass Books now">🔄 Re-check cheques</button>
+      <button class="secondary" onclick="chqSync(true)" title="Re-check the Cheque Issue Register (FY 2024-25 onwards) against all Pass Books now">🔄 Re-check cheques</button>
       <span class="balBox" id="pb_balance">Balance: —</span>
     </div>
     <div id="chq_status" class="noprint" style="font-family:Arial,sans-serif;font-size:.76rem;color:var(--grey);margin:-4px 0 8px;"></div>
@@ -818,12 +818,12 @@ async function setWD(id){
    • New cheques in the register are fetched automatically as "pending" Pass Book withdrawals (date blank).
    • They do NOT touch the bank balance until the W/D date is set (typed, or matched from the bank pass-book data you load).
    • Cancelled cheques are never fetched (and a pending entry is flagged if the cheque is cancelled later).
-   • Only cheques issued 01-04-2024 to 31-03-2026 (FY 2024-25 & 2025-26) are checked.
+   • Cheques issued from 01-04-2024 onwards (FY 2024-25 and every later year) are checked.
    • A cut-off (last Sl. No. fetched) is remembered, so earlier entries are never fetched again.
    Source: Firestore doc tfhs/chequeRegisterEntries (field "entries"). */
 const CHQ_REG_DOC = 'tfhs/chequeRegisterEntries';
 const CHQ_META_DOC = '_meta/chqImport';
-const CHQ_FROM = '2024-04-01', CHQ_TO = '2026-03-31'; // FY 2024-25 and 2025-26
+const CHQ_FROM = '2024-04-01', CHQ_TO = '2099-12-31'; // FY 2024-25 onwards (no upper limit, so new financial years are fetched automatically)
 const CHQ_ACC_TO_BANK = {
   '5536011000624':'dev_bank',
   '11110260145':'voc_bank',
@@ -860,7 +860,7 @@ async function chqGetMeta(){
 function chqShowStatus(note){
   const el = document.getElementById('chq_status'); if(!el) return;
   const t = new Date(), z=n=>String(n).padStart(2,'0');
-  el.textContent = 'Cheque Register auto-check (FY 2024-25 & 2025-26) · '+z(t.getHours())+':'+z(t.getMinutes())+(note?' · '+note:'');
+  el.textContent = 'Cheque Register auto-check (FY 2024-25 onwards) · '+z(t.getHours())+':'+z(t.getMinutes())+(note?' · '+note:'');
 }
 function chqAlertRender(){
   const bar = document.getElementById('chqAlert'); if(!bar) return;
@@ -884,7 +884,9 @@ async function chqSync(manual){
   chqBusy = true;
   try{
     const reg = chqReg.slice().sort((a,b)=>(Number(a.sl)||0)-(Number(b.sl)||0));
-    const bankOf = e=>CHQ_ACC_TO_BANK[(String(e.acc||'').match(/\d{6,}/)||[''])[0]] || null;
+    const bankOf = e=>{ const raw=String(e.acc||''); const d=raw.replace(/\D/g,''); if(!d) return null;
+      const k=Object.keys(CHQ_ACC_TO_BANK).find(a=>d===a || d.endsWith(a) || d.startsWith(a) || (a.length>=9 && d.includes(a)));
+      return k ? CHQ_ACC_TO_BANK[k] : null; };
     const chNoOf = e=>String(e.chNo||'').trim();
     const amtOf = e=>Math.round((parseFloat(e.amount)||0)*100)/100;
     const docId = e=>'chq_'+String(e.id!=null ? e.id : ('sl'+e.sl)).replace(/[^\w-]/g,'_');
@@ -913,14 +915,15 @@ async function chqSync(manual){
       flags.forEach(f=>batch.update(db.collection('passbook').doc(f.bank).collection('entries').doc(f.id), {chqCancelled:f.cancelled}));
       await batch.commit();
     }
-    // register cheques (FY 2024-25 & 2025-26) whose cheque no is NOT in the respective bank's Pass Book
-    const fresh = [], noBank = new Set(); let skipCan = 0, have = 0, inRange = 0;
+    // register cheques (FY 2024-25 onwards) whose cheque no is NOT in the respective bank's Pass Book
+    const fresh = [], noBank = new Set(); let skipCan = 0, have = 0, inRange = 0, noDate = 0, zeroAmt = 0;
     reg.forEach(e=>{
       const doi = doiOf(e);
-      if(!doi || doi < CHQ_FROM || doi > CHQ_TO) return;
+      if(!doi){ noDate++; return; }
+      if(doi < CHQ_FROM || doi > CHQ_TO) return;
       inRange++;
       if(chqIsCancelled(e)){ skipCan++; return; }
-      if(!(amtOf(e)>0)) return;
+      if(!(amtOf(e)>0)){ zeroAmt++; return; }
       const bank = bankOf(e);
       if(!bank){ noBank.add(String(e.acc||'').trim()); return; }
       if(inBank(e,bank)){ have++; return; }
@@ -942,10 +945,10 @@ async function chqSync(manual){
       });
       await batch.commit();
     }
-    chqShowStatus(fresh.length ? fresh.length+' NEW cheque(s) added as pending' : 'no new cheques · '+have+' already in Pass Books');
+    chqShowStatus(fresh.length ? fresh.length+' NEW cheque(s) added as pending' : 'no new cheques · '+have+' already in Pass Books'+(noDate?' · '+noDate+' register entr'+(noDate===1?'y':'ies')+' without issue date skipped':''));
     if(manual) alert(fresh.length
       ? '🔔 '+fresh.length+' NEW cheque(s) from the Cheque Register were not in the Pass Books and are now shown as PENDING.'
-      : 'No new cheque entry. All '+have+' register cheques of FY 2024-25 & 2025-26 are already in the Pass Books'+(skipCan?' ('+skipCan+' cancelled skipped)':'')+'.'+(noBank.size?'\nNo Pass Book mapped for A/C: '+[...noBank].join(', '):''));
+      : 'No new cheque entry. All '+have+' register cheques (FY 2024-25 onwards) are already in the Pass Books'+(skipCan?' ('+skipCan+' cancelled skipped)':'')+'.'+(noBank.size?'\nNo Pass Book mapped for A/C: '+[...noBank].join(', '):'')+(noDate?'\n'+noDate+' register entr'+(noDate===1?'y has':'ies have')+' no valid issue date (DOI) and were skipped.':'')+(zeroAmt?'\n'+zeroAmt+' with zero/blank amount skipped.':''));
   }catch(err){
     console.error(err); chqShowStatus('error: '+err.message);
     if(manual) alert('Cheque check failed: '+err.message);
